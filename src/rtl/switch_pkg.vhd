@@ -22,7 +22,7 @@ package switch_pkg is
   
   -- PORT config
   -- MAX_PORTS      : Max WIDTH OF VECTOR MASK AND RANGE IN PORT INDEX 
-  -- DEFAULT_N_PORTS: NUMBER OF PORTS USED(generic N_PORTS di tiap module nantinya).
+  -- DEFAULT_N_PORTS: NUMBER OF PORTS USED(generic N_PORTS in every  module' ports later ).
   -- BIT MASK ABOVE N_PORTS IS ALWAYS `0`
   constant MAX_PORTS       : positive := 8;
   constant DEFAULT_N_PORTS : positive := 4;
@@ -84,10 +84,10 @@ package switch_pkg is
 
   -- True jika MAC = FF:FF:FF:FF:FF:FF.
   function is_broadcast(mac : mac_addr_t) return boolean;
-  -- True jika bit multicast (group) terset. Broadcast juga termasuk.
+  -- True jika bit multicast (group) terset. Broadcast included.
   function is_multicast(mac : mac_addr_t) return boolean;
 
-  -- Mask dengan satu bit '1' pada posisi idx.
+  -- Mask /w one  bit '1' pada posisi idx.
   function port_to_mask(idx : port_idx_t) return port_mask_t;
 
   -- Semua port 0 .. n_ports-1 kecuali ingress.

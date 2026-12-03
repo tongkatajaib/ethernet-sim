@@ -1,124 +1,115 @@
---------------------------------------------------------------------------------
--- File        : forwarding_engine.vhd
--- Project     : FPGA-Based Layer-2 Ethernet Switching Core (Zybo Z7-10)
--- Description : Menentukan egress port mask dan status keputusan forwarding.
---               Aturan:
---               1. CRC error                   -> Drop (mask = 0)
---               2. Broadcast (FF:FF:FF:FF:FF:FF)-> Flood semua port selain ingress
---               3. Multicast (dst_mac(40)='1') -> Flood semua port selain ingress
---               4. Known unicast (port sama)   -> Filter (mask = 0)
---               5. Known unicast (port beda)   -> Forward hanya ke lookup_port
---               6. Unknown unicast             -> Flood semua port selain ingress
---------------------------------------------------------------------------------
 
+-- forwarding_engine.vhd
+-- Decides the egress port mask and action of ONE frame.
+
+
+
+
+-- Usage
+--   Pulse fwd_req = '1' for one clock with the inputs below. One clock later
+--   fwd_valid = '1' for one clock together with fwd_mask and fwd_action
+--   (they keep their value until the next request).
+--
+-- Inputs
+--   status      : result of frame validation (ST_OK, ST_CRC_ERROR, ST_RUNT,
+--                 ST_OVERSIZE) from switch_core.
+--   dst_mac     : destination MAC of the frame.
+--   ingress     : port the frame came in on.
+--   lookup_hit  : '1' if dst_mac was found in the MAC table.
+--   lookup_port : learned port of dst_mac (only used when lookup_hit = '1').
+--
+-- Decision table (evaluated top to bottom, first match wins; this is exactly
+-- the policy of the reference model in tools/gen_frames.py)
+--
+--   condition                              action        mask
+--   -------------------------------------  ------------  ------------------
+--   status /= ST_OK                        ACT_DROP      none
+--   dst is multicast or broadcast          ACT_FLOOD     all ports but ingress
+--   hit, learned port = ingress            ACT_FILTER    none
+--   hit, learned port /= ingress           ACT_FORWARD   only the learned port
+--   miss (unknown unicast)                 ACT_FLOOD     all ports but ingress
+--
+-- Design decisions
+--   * Multicast is treated like broadcast (flooded). There is no IGMP
+--     snooping, so this is the safe behaviour.
+--   * The status check comes first, so an invalid frame is dropped even if its
+--     destination is known.
+--   * Defensive: if the table reports a learned port >= N_PORTS (cannot happen
+--     when the table is only filled from ports < N_PORTS) the frame is
+--     flooded instead of being sent to a non-existing port.
+--   * Mask bits above N_PORTS are always '0'.
+--------------------------------------------------------------------------------
 library ieee;
 use ieee.std_logic_1164.all;
-use ieee.numeric_std.all;
+use work.switch_pkg.all;
 
 entity forwarding_engine is
-    generic (
-        N_PORTS : positive := 4
-    );
-    port (
-        clk            : in  std_logic;
-        rst            : in  std_logic;
+  generic (
+    N_PORTS : positive := DEFAULT_N_PORTS
+  );
+  port (
+    clk         : in  std_logic;
+    rst         : in  std_logic;                    -- sync reset, active '1'
 
-        -- Sinyal pemicu evaluasi keputusan
-        eval_valid     : in  std_logic;
-        crc_valid      : in  std_logic;
+    fwd_req     : in  std_logic;                    -- 1-clock request
+    status      : in  frame_status_t;
+    dst_mac     : in  mac_addr_t;
+    ingress     : in  port_idx_t;
+    lookup_hit  : in  std_logic;
+    lookup_port : in  port_idx_t;
 
-        -- Informasi header & hasil lookup MAC table
-        dst_mac        : in  std_logic_vector(47 downto 0);
-        ingress_port   : in  natural range 0 to N_PORTS - 1;
-        lookup_hit     : in  std_logic;
-        lookup_port    : in  natural range 0 to N_PORTS - 1;
-
-        -- Keluaran keputusan forwarding
-        decision_valid : out std_logic;
-        egress_mask    : out std_logic_vector(N_PORTS - 1 downto 0);
-        is_dropped     : out std_logic;  -- '1' jika frame dibuang karena CRC error
-        is_filtered    : out std_logic   -- '1' jika tujuan berada di ingress_port
-    );
+    fwd_valid   : out std_logic;                    -- 1 clock
+    fwd_mask    : out port_mask_t;
+    fwd_action  : out fwd_action_t
+  );
 end entity forwarding_engine;
 
 architecture rtl of forwarding_engine is
-
-    constant BROADCAST_MAC : std_logic_vector(47 downto 0) := x"FFFFFFFFFFFF";
-
-    -- Fungsi bantu membentuk mask flood ke seluruh port kecuali ingress_port
-    function make_flood_mask(
-        in_p : natural range 0 to N_PORTS - 1
-    ) return std_logic_vector is
-        variable v_mask : std_logic_vector(N_PORTS - 1 downto 0);
-    begin
-        for p in 0 to N_PORTS - 1 loop
-            if p = in_p then
-                v_mask(p) := '0';
-            else
-                v_mask(p) := '1';
-            end if;
-        end loop;
-        return v_mask;
-    end function make_flood_mask;
-
 begin
 
-    p_forward : process(clk)
-        variable v_is_broadcast : boolean;
-        variable v_is_multicast : boolean;
-        variable v_mask         : std_logic_vector(N_PORTS - 1 downto 0);
-    begin
-        if rising_edge(clk) then
-            if rst = '1' then
-                decision_valid <= '0';
-                egress_mask    <= (others => '0');
-                is_dropped     <= '0';
-                is_filtered    <= '0';
+  assert N_PORTS <= MAX_PORTS
+    report "forwarding_engine: N_PORTS must be <= MAX_PORTS"
+    severity failure;
 
-            else
-                decision_valid <= eval_valid;
+  process (clk)
+  begin
+    if rising_edge(clk) then
+      fwd_valid <= '0';
 
-                if eval_valid = '1' then
-                    -- Bit ke-40 adalah bit LSB pada byte pertama Ethernet (bit I/G)
-                    v_is_broadcast := (dst_mac = BROADCAST_MAC);
-                    v_is_multicast := (dst_mac(40) = '1');
-                    v_mask         := (others => '0');
+      if rst = '1' then
+        fwd_mask   <= MASK_NONE;
+        fwd_action <= ACT_DROP;
 
-                    if crc_valid = '0' then
-                        -- 1. CRC/FCS tidak valid -> Drop
-                        egress_mask <= (others => '0');
-                        is_dropped  <= '1';
-                        is_filtered <= '0';
+      elsif fwd_req = '1' then
+        fwd_valid <= '1';
 
-                    elsif v_is_broadcast or v_is_multicast then
-                        -- 2 & 3. Broadcast dan Multicast -> Flood selain ingress
-                        egress_mask <= make_flood_mask(ingress_port);
-                        is_dropped  <= '0';
-                        is_filtered <= '0';
+        if status /= ST_OK then
+          -- Invalid frame (CRC error / runt / oversize)
+          fwd_mask   <= MASK_NONE;
+          fwd_action <= ACT_DROP;
 
-                    elsif lookup_hit = '1' then
-                        if lookup_port = ingress_port then
-                            -- 4. Known unicast pada ingress port sama -> Filter
-                            egress_mask <= (others => '0');
-                            is_dropped  <= '0';
-                            is_filtered <= '1';
-                        else
-                            -- 5. Known unicast ke port lain -> Forward spesifik
-                            v_mask(lookup_port) := '1';
-                            egress_mask         <= v_mask;
-                            is_dropped          <= '0';
-                            is_filtered         <= '0';
-                        end if;
+        elsif is_multicast(dst_mac) then
+          -- Broadcast and multicast: flood
+          fwd_mask   <= flood_mask(ingress, N_PORTS);
+          fwd_action <= ACT_FLOOD;
 
-                    else
-                        -- 6. Unknown unicast -> Flood selain ingress
-                        egress_mask <= make_flood_mask(ingress_port);
-                        is_dropped  <= '0';
-                        is_filtered <= '0';
-                    end if;
-                end if;
-            end if;
+        elsif lookup_hit = '1' and lookup_port < N_PORTS then
+          if lookup_port = ingress then
+            -- Destination is on the ingress port: nothing to forward
+            fwd_mask   <= MASK_NONE;
+            fwd_action <= ACT_FILTER;
+          else
+            fwd_mask   <= port_to_mask(lookup_port);
+            fwd_action <= ACT_FORWARD;
+          end if;
+
+        else
+          -- Unknown unicast (or invalid learned port): flood
+          fwd_mask   <= flood_mask(ingress, N_PORTS);
+          fwd_action <= ACT_FLOOD;
         end if;
-    end process p_forward;
+      end if;
+    end if;
+  end process;
 
 end architecture rtl;
