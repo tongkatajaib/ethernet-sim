@@ -1,6 +1,6 @@
-# GENERATED FILE - DONT EDIT. change tools/gen_frames.py then re-run.
+# GENERATED FILE - jangan diedit. Ubah tools/gen_frames.py lalu jalankan ulang.
 # n_ports=4 table_size=16
-# Coloumn: idx ingress exp_mask exp_status exp_action fcs_ok frame_hex
+# Kolom: idx ingress exp_mask exp_status exp_action fcs_ok frame_hex
 # Frame dijalankan BERURUTAN dari MAC table kosong (state bergantung urutan).
 0 0 0E OK FLOOD 1 02000000000B02000000000A88B5000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D397D9EB6
 1 2 01 OK FORWARD 1 02000000000A02000000000B88B5101112131415161718191A1B1C1D1E1F202122232425262728292A2B2C2D2E2F303132333435363738393A3B3C3D2E066DB2

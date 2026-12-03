@@ -84,13 +84,14 @@ begin
   entry_count <= count;
 
   process (clk)
-    variable hit_found  : boolean;
-    variable free_found : boolean;
-    variable hit_idx    : natural range 0 to ENTRIES - 1;
-    variable free_idx   : natural range 0 to ENTRIES - 1;
+    variable match     : std_logic_vector(0 to ENTRIES - 1);
+    variable free_sel  : std_logic_vector(0 to ENTRIES - 1);  -- one-hot: entri kosong pertama
+    variable we        : std_logic_vector(0 to ENTRIES - 1);
+    variable any_match : std_logic;
+    variable any_free  : std_logic;
+    variable seen_free : std_logic;
   begin
     if rising_edge(clk) then
-      -- Pulses default to '0'
       lookup_valid <= '0';
       learn_done   <= '0';
       learn_ok     <= '0';
@@ -103,9 +104,9 @@ begin
         lookup_port <= 0;
 
       else
-        ------------------------------------------------------------------------
-        -- Lookup: compare all entries (uses the table state before this clock)
-        ------------------------------------------------------------------------
+        ------------------------------------------------------------------
+        -- Lookup (paralel, memakai state sebelum clock ini)
+        ------------------------------------------------------------------
         if lookup_req = '1' then
           lookup_valid <= '1';
           lookup_hit   <= '0';
@@ -118,40 +119,55 @@ begin
           end loop;
         end if;
 
-        ------------------------------------------------------------------------
-        -- Learn
-        ------------------------------------------------------------------------
+        ------------------------------------------------------------------
+        -- Learn: write-enable per entri dihitung paralel
+        ------------------------------------------------------------------
         if learn_req = '1' then
           learn_done <= '1';
 
-          if is_multicast(learn_mac) then
-            null;                       -- group source address: never learned
-          else
-            hit_found  := false;
-            free_found := false;
-            hit_idx    := 0;
-            free_idx   := 0;
+          if not is_multicast(learn_mac) then
+            -- match per entri (perbandingan 48 bit, paralel)
+            any_match := '0';
             for i in 0 to ENTRIES - 1 loop
               if valid(i) = '1' and mac_tab(i) = learn_mac then
-                hit_found := true;
-                hit_idx   := i;
-              elsif valid(i) = '0' and not free_found then
-                free_found := true;
-                free_idx   := i;
+                match(i)  := '1';
+                any_match := '1';
+              else
+                match(i)  := '0';
               end if;
             end loop;
 
-            if hit_found then                         -- station move / refresh
-              port_tab(hit_idx) <= learn_port;
-              learn_ok <= '1';
-            elsif free_found then                     -- new station
-              valid(free_idx)    <= '1';
-              mac_tab(free_idx)  <= learn_mac;
-              port_tab(free_idx) <= learn_port;
-              count              <= count + 1;
-              learn_ok           <= '1';
-            else                                      -- table full
-              learn_full <= '1';
+            -- entri kosong pertama: hanya bergantung pada bit valid (register)
+            seen_free := '0';
+            for i in 0 to ENTRIES - 1 loop
+              if valid(i) = '0' and seen_free = '0' then
+                free_sel(i) := '1';
+                seen_free   := '1';
+              else
+                free_sel(i) := '0';
+              end if;
+            end loop;
+            any_free := seen_free;
+
+            for i in 0 to ENTRIES - 1 loop
+              we(i) := match(i) or (free_sel(i) and not any_match);
+            end loop;
+
+            for i in 0 to ENTRIES - 1 loop
+              if we(i) = '1' then
+                mac_tab(i)  <= learn_mac;   -- saat match, nilainya sama (aman)
+                port_tab(i) <= learn_port;
+                valid(i)    <= '1';
+              end if;
+            end loop;
+
+            if any_match = '1' then
+              learn_ok <= '1';                       -- station move / refresh
+            elsif any_free = '1' then
+              learn_ok <= '1';                       -- station baru
+              count    <= count + 1;
+            else
+              learn_full <= '1';                     -- tabel penuh
             end if;
           end if;
         end if;
